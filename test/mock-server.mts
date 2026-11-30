@@ -54,11 +54,17 @@ export async function startMockServer(port = 0) {
       url.pathname.match(/^\/api\/v1\/projects\/demo\/(push|pull|status)(?:\/([^/]+))?$/) ?? [];
     if (action === 'push' && req.method === 'POST') {
       const added = Object.keys(JSON.parse(recorded.body)).length;
-      return json(200, { added, updated: 0, unchanged: 0, pruned: 0 });
+      const stats = { added, updated: 0, unchanged: 0, pruned: 0 };
+      if (recorded.query.translate)
+        return json(200, { ...stats, translated: { translated: 4, failed: 0, limited: false } });
+      return json(200, stats);
     }
     if (action === 'pull' && locale) {
       const namespace = recorded.query.namespace;
-      return json(200, { greeting: { hello: `hello ${locale} ${namespace}` } });
+      const messages = (ns: string) => ({ greeting: { hello: `hello ${locale} ${ns}` } });
+      // `namespace=*` returns every namespace; this mock knows "common" and "auth".
+      if (namespace === '*') return json(200, { common: messages('common'), auth: messages('auth') });
+      return json(200, messages(namespace));
     }
     if (action === 'status') return json(200, projectStatus(state.complete));
     return json(404, { error: 'Not found.' });

@@ -2,7 +2,7 @@ import * as core from '@actions/core';
 import type { Mode, PullFallback, PullFormat } from './types';
 
 export type ConnectionConfig = { mode: Mode; url: string; apiKey: string; project: string };
-export type PushConfig = { sourcePath: string; namespace: string; prune: boolean };
+export type PushConfig = { sourcePath: string; namespace: string; prune: boolean; translate: boolean };
 export type PullConfig = {
   format: PullFormat;
   fallback: PullFallback;
@@ -59,6 +59,7 @@ export function readPushConfig(): PushConfig {
   return {
     sourcePath: core.getInput('source-path', { required: true }),
     prune: booleanInput('prune'),
+    translate: booleanInput('translate'),
     namespace: core.getInput('namespace') || DEFAULT_NAMESPACE,
   };
 }

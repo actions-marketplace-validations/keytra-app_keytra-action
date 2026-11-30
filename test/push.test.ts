@@ -67,6 +67,15 @@ describe('push', () => {
     expect(t.errors()[0]).toContain('No files match');
   });
 
+  it('asks the server to machine-translate missing keys with translate: true', async () => {
+    writeFileSync('en.json', '{"a":"A"}');
+    t.inputs({ 'source-path': 'en.json', translate: 'true' });
+    await t.run('push');
+    expect(t.server.requests[0].query).toEqual({ namespace: 'default', prune: 'false', translate: 'missing' });
+    expect(t.log()).toContain('default: 4 machine-translated, 0 failed');
+    expect(JSON.parse(t.outputs()['summary-json']).namespaces[0].translated.translated).toBe(4);
+  });
+
   it('reports namespaces already pushed when a later one fails', async () => {
     writeFileSync('a.json', '{"a":"A"}');
     writeFileSync('b.json', '{"b":"B"}');

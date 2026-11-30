@@ -33,6 +33,10 @@ inputs:
     description: 'push: remove keys that are no longer in the source file.'
     required: false
     default: 'false'
+  translate:
+    description: "push: machine-translate keys still missing in a target locale with the instance's default provider (Keytra 1.1+, max. 500 per namespace and run)."
+    required: false
+    default: 'false'
   locales:
     description: 'pull: comma-separated locales. If empty, all target locales of the project are pulled.'
     required: false

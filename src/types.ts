@@ -2,7 +2,16 @@ export type Mode = 'push' | 'pull' | 'status';
 export type PullFormat = 'nested' | 'flat';
 export type PullFallback = 'source' | 'empty';
 
-export type PushStats = { added: number; updated: number; unchanged: number; pruned: number };
+export type TranslateStats = { translated: number; failed: number; limited: boolean; error?: string };
+
+export type PushStats = {
+  added: number;
+  updated: number;
+  unchanged: number;
+  pruned: number;
+  /** Only with the translate input (Keytra 1.1+). */
+  translated?: TranslateStats;
+};
 
 export type LocaleStatus = {
   code: string;

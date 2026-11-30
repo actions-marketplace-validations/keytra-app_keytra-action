@@ -10,6 +10,8 @@ import { isJsonObject } from '../validate';
 type Source = { namespace: string; file: string; body: string };
 type PushResult = { namespace: string; file: string } & PushStats;
 
+const NO_TRANSLATE_SUPPORT = 'The server does not support translate (Keytra 1.1 or newer).';
+
 const statOrNull = (path: string) => stat(path).catch(() => null);
 
 /** A file, a directory (its direct *.json files) or a glob. */
@@ -56,14 +58,22 @@ async function pushSource(
   client: KeytraClient,
   { namespace, file, body }: Source,
   prune: boolean,
+  translate: boolean,
 ): Promise<PushResult> {
-  const { added, updated, unchanged, pruned } = await client.push(namespace, prune, body);
+  const { added, updated, unchanged, pruned, translated } = await client.push(namespace, prune, body, translate);
   core.info(`${file} → ${namespace}: ${added} added, ${updated} updated, ${unchanged} unchanged, ${pruned} pruned`);
-  return { namespace, file, added, updated, unchanged, pruned };
+  if (translate && !translated) throw new Error(NO_TRANSLATE_SUPPORT);
+  if (translated) {
+    const limited = translated.limited ? ' (limit reached, run again for the rest)' : '';
+    core.info(`${namespace}: ${translated.translated} machine-translated, ${translated.failed} failed${limited}`);
+    if (translated.error) throw new Error(`Machine translation failed for ${namespace}: ${translated.error}`);
+  }
+  return { namespace, file, added, updated, unchanged, pruned, ...(translated && { translated }) };
 }
 
 function pushResult(results: PushResult[], failure?: string): ModeResult {
-  const sum = (key: keyof PushStats) => results.reduce((total, result) => total + result[key], 0);
+  const sum = (key: 'added' | 'updated' | 'unchanged' | 'pruned') =>
+    results.reduce((total, result) => total + result[key], 0);
   const totals = { added: sum('added'), updated: sum('updated'), unchanged: sum('unchanged'), pruned: sum('pruned') };
   return {
     report: {
@@ -86,7 +96,7 @@ export async function push(client: KeytraClient, config: PushConfig): Promise<Mo
   const results: PushResult[] = [];
   for (const source of sources) {
     try {
-      results.push(await pushSource(client, source, config.prune));
+      results.push(await pushSource(client, source, config.prune, config.translate));
     } catch (error) {
       // Still report, so the summary shows which namespaces were already pushed.
       return pushResult(results, errorMessage(error));

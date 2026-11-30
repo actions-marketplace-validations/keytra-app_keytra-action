@@ -4,6 +4,8 @@ import { isJsonObject, isProjectStatus, isPushStats } from './validate';
 
 const EXCERPT_LENGTH = 500;
 const DEFAULT_TIMEOUT_MS = 30_000;
+// Machine translation during push can take minutes (up to 500 keys per request on the server).
+const TRANSLATE_TIMEOUT_MS = 10 * 60_000;
 
 type Exchange = { method: HttpMethod; endpoint: string; response: Response; body: string };
 
@@ -68,9 +70,10 @@ export class KeytraClient {
     this.baseUrl = normalizeBaseUrl(url);
   }
 
-  push(namespace: string, prune: boolean, body: string): Promise<PushStats> {
-    const query = new URLSearchParams({ namespace, prune: String(prune) });
-    return this.request('POST', `push?${query}`, isPushStats, body);
+  push(namespace: string, prune: boolean, body: string, translate = false): Promise<PushStats> {
+    const query = new URLSearchParams({ namespace, prune: String(prune), ...(translate && { translate: 'missing' }) });
+    const timeoutMs = translate ? Math.max(this.timeoutMs, TRANSLATE_TIMEOUT_MS) : this.timeoutMs;
+    return this.request('POST', `push?${query}`, isPushStats, body, timeoutMs);
   }
 
   pull(locale: string, query: PullQuery): Promise<JsonObject> {
@@ -86,14 +89,15 @@ export class KeytraClient {
     path: string,
     isValid: (value: unknown) => value is T,
     body?: string,
+    timeoutMs = this.timeoutMs,
   ): Promise<T> {
     const endpoint = `${this.baseUrl}/api/v1/projects/${encodeURIComponent(this.project)}/${path}`;
-    const exchange = await this.send(method, endpoint, body);
+    const exchange = await this.send(method, endpoint, timeoutMs, body);
     assertSuccess(exchange);
     return parseBody(exchange, isValid);
   }
 
-  private async send(method: HttpMethod, endpoint: string, body?: string): Promise<Exchange> {
+  private async send(method: HttpMethod, endpoint: string, timeoutMs: number, body?: string): Promise<Exchange> {
     try {
       const response = await fetch(endpoint, {
         method,
@@ -101,11 +105,11 @@ export class KeytraClient {
         headers: this.headers(body !== undefined),
         // Following a redirect can turn a POST into a GET or drop the Authorization header.
         redirect: 'manual',
-        signal: AbortSignal.timeout(this.timeoutMs),
+        signal: AbortSignal.timeout(timeoutMs),
       });
       return { method, endpoint, response, body: await response.text() };
     } catch (error) {
-      throw new KeytraApiError({ method, endpoint, reason: describeNetworkError(error, this.timeoutMs), cause: error });
+      throw new KeytraApiError({ method, endpoint, reason: describeNetworkError(error, timeoutMs), cause: error });
     }
   }
 

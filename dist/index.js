@@ -19680,6 +19680,7 @@ var isProjectStatus = (value) => isJsonObject(value) && Array.isArray(value.loca
 // src/client.ts
 var EXCERPT_LENGTH = 500;
 var DEFAULT_TIMEOUT_MS = 3e4;
+var TRANSLATE_TIMEOUT_MS = 10 * 6e4;
 var excerpt = (body) => (body.length > EXCERPT_LENGTH ? `${body.slice(0, EXCERPT_LENGTH)}\u2026` : body) || "(empty body)";
 var statusLine = (response) => `HTTP ${response.status} ${response.statusText}`;
 var isRedirect = (status2) => status2 >= 300 && status2 < 400;
@@ -19730,9 +19731,10 @@ var KeytraClient = class {
   project;
   timeoutMs;
   baseUrl;
-  push(namespace, prune, body) {
-    const query = new URLSearchParams({ namespace, prune: String(prune) });
-    return this.request("POST", `push?${query}`, isPushStats, body);
+  push(namespace, prune, body, translate = false) {
+    const query = new URLSearchParams({ namespace, prune: String(prune), ...translate && { translate: "missing" } });
+    const timeoutMs = translate ? Math.max(this.timeoutMs, TRANSLATE_TIMEOUT_MS) : this.timeoutMs;
+    return this.request("POST", `push?${query}`, isPushStats, body, timeoutMs);
   }
   pull(locale, query) {
     return this.request("GET", `pull/${encodeURIComponent(locale)}?${new URLSearchParams(query)}`, isJsonObject);
@@ -19740,13 +19742,13 @@ var KeytraClient = class {
   status() {
     return this.request("GET", "status", isProjectStatus);
   }
-  async request(method, path, isValid, body) {
+  async request(method, path, isValid, body, timeoutMs = this.timeoutMs) {
     const endpoint = `${this.baseUrl}/api/v1/projects/${encodeURIComponent(this.project)}/${path}`;
-    const exchange = await this.send(method, endpoint, body);
+    const exchange = await this.send(method, endpoint, timeoutMs, body);
     assertSuccess(exchange);
     return parseBody(exchange, isValid);
   }
-  async send(method, endpoint, body) {
+  async send(method, endpoint, timeoutMs, body) {
     try {
       const response = await fetch(endpoint, {
         method,
@@ -19754,11 +19756,11 @@ var KeytraClient = class {
         headers: this.headers(body !== void 0),
         // Following a redirect can turn a POST into a GET or drop the Authorization header.
         redirect: "manual",
-        signal: AbortSignal.timeout(this.timeoutMs)
+        signal: AbortSignal.timeout(timeoutMs)
       });
       return { method, endpoint, response, body: await response.text() };
     } catch (error2) {
-      throw new KeytraApiError({ method, endpoint, reason: describeNetworkError(error2, this.timeoutMs), cause: error2 });
+      throw new KeytraApiError({ method, endpoint, reason: describeNetworkError(error2, timeoutMs), cause: error2 });
     }
   }
   headers(hasBody) {
@@ -19804,6 +19806,7 @@ function readPushConfig() {
   return {
     sourcePath: getInput("source-path", { required: true }),
     prune: booleanInput("prune"),
+    translate: booleanInput("translate"),
     namespace: getInput("namespace") || DEFAULT_NAMESPACE
   };
 }
@@ -19852,9 +19855,22 @@ function planTargets(template, locales, namespaces) {
   }
   return [...targets.values()];
 }
-async function download(client, target, config) {
+function createFetcher(client, config) {
+  const { format, fallback } = config;
+  const one = (locale, namespace) => client.pull(locale, { namespace, format, fallback });
+  if (config.namespaces.length < 2) return one;
+  const all = /* @__PURE__ */ new Map();
+  return async (locale, namespace) => {
+    if (!all.has(locale)) all.set(locale, client.pull(locale, { namespace: "*", format, fallback }));
+    const data = await all.get(locale);
+    if (!Object.keys(data).length) return one(locale, namespace);
+    const messages = data[namespace];
+    return typeof messages === "object" && messages !== null ? messages : {};
+  };
+}
+async function download(fetch2, target, config) {
   const { locale, namespace } = target;
-  const data = await client.pull(locale, { namespace, format: config.format, fallback: config.fallback });
+  const data = await fetch2(locale, namespace);
   if (!Object.keys(data).length) {
     warning(`Locale "${locale}", namespace "${namespace}" is empty. Check the namespace name.`);
   }
@@ -19894,8 +19910,9 @@ function pullResult(files) {
 async function pull(client, config) {
   const locales = await resolveLocales(client, config.locales);
   const targets = planTargets(config.pathTemplate, locales, config.namespaces);
+  const fetch2 = createFetcher(client, config);
   const downloads = [];
-  for (const target of targets) downloads.push(await download(client, target, config));
+  for (const target of targets) downloads.push(await download(fetch2, target, config));
   const files = [];
   for (const item of downloads) files.push(await writeDownload(item));
   return pullResult(files);
@@ -19904,6 +19921,7 @@ async function pull(client, config) {
 // src/modes/push.ts
 var import_promises2 = require("node:fs/promises");
 var import_node_path2 = require("node:path");
+var NO_TRANSLATE_SUPPORT = "The server does not support translate (Keytra 1.1 or newer).";
 var statOrNull = (path) => (0, import_promises2.stat)(path).catch(() => null);
 async function findFiles(sourcePath) {
   const info2 = await statOrNull(sourcePath);
@@ -19938,10 +19956,16 @@ async function readSources(files, singleFileNamespace) {
   }
   return [...sources.values()];
 }
-async function pushSource(client, { namespace, file, body }, prune) {
-  const { added, updated, unchanged, pruned } = await client.push(namespace, prune, body);
+async function pushSource(client, { namespace, file, body }, prune, translate) {
+  const { added, updated, unchanged, pruned, translated } = await client.push(namespace, prune, body, translate);
   info(`${file} \u2192 ${namespace}: ${added} added, ${updated} updated, ${unchanged} unchanged, ${pruned} pruned`);
-  return { namespace, file, added, updated, unchanged, pruned };
+  if (translate && !translated) throw new Error(NO_TRANSLATE_SUPPORT);
+  if (translated) {
+    const limited = translated.limited ? " (limit reached, run again for the rest)" : "";
+    info(`${namespace}: ${translated.translated} machine-translated, ${translated.failed} failed${limited}`);
+    if (translated.error) throw new Error(`Machine translation failed for ${namespace}: ${translated.error}`);
+  }
+  return { namespace, file, added, updated, unchanged, pruned, ...translated && { translated } };
 }
 function pushResult(results, failure) {
   const sum = (key) => results.reduce((total, result) => total + result[key], 0);
@@ -19963,7 +19987,7 @@ async function push(client, config) {
   const results = [];
   for (const source of sources) {
     try {
-      results.push(await pushSource(client, source, config.prune));
+      results.push(await pushSource(client, source, config.prune, config.translate));
     } catch (error2) {
       return pushResult(results, errorMessage(error2));
     }

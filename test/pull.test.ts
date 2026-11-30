@@ -37,9 +37,22 @@ describe('pull', () => {
 
     await t.run('pull');
 
-    expect(t.server.requests[0].query).toEqual({ namespace: 'common', format: 'flat', fallback: 'empty' });
+    // One request for all namespaces of the locale.
+    expect(t.server.requests.map((r) => r.query)).toEqual([{ namespace: '*', format: 'flat', fallback: 'empty' }]);
     expect(readFileSync('locales/de/auth.json', 'utf8')).toContain('\n    "greeting"');
-    expect(existsSync('locales/de/common.json')).toBe(true);
+    expect(readFileSync('locales/de/common.json', 'utf8')).toContain('hello de common');
+  });
+
+  it('falls back to one request per namespace on servers before 1.1', async () => {
+    t.server.state.override = (request, response) => {
+      if (request.query.namespace !== '*') return false;
+      response.writeHead(200, { 'Content-Type': 'application/json' }).end('{}');
+      return true;
+    };
+    t.inputs({ locales: 'de', namespaces: 'common,auth' });
+    await t.run('pull');
+    expect(t.server.requests.map((r) => r.query.namespace)).toEqual(['*', 'common', 'auth']);
+    expect(readFileSync('locales/de/auth.json', 'utf8')).toContain('hello de auth');
   });
 
   it('applies a custom path template', async () => {

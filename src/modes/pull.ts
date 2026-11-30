@@ -45,9 +45,29 @@ function planTargets(template: string, locales: string[], namespaces: string[]):
   return [...targets.values()];
 }
 
-async function download(client: KeytraClient, target: Target, config: PullConfig): Promise<Download> {
+type Fetch = (locale: string, namespace: string) => Promise<Record<string, unknown>>;
+
+/**
+ * With several namespaces, one `namespace=*` request per locale. Servers before Keytra 1.1 answer
+ * `{}` to it, so those fall back to one request per namespace.
+ */
+function createFetcher(client: KeytraClient, config: PullConfig): Fetch {
+  const { format, fallback } = config;
+  const one: Fetch = (locale, namespace) => client.pull(locale, { namespace, format, fallback });
+  if (config.namespaces.length < 2) return one;
+  const all = new Map<string, Promise<Record<string, unknown>>>();
+  return async (locale, namespace) => {
+    if (!all.has(locale)) all.set(locale, client.pull(locale, { namespace: '*', format, fallback }));
+    const data = await all.get(locale)!;
+    if (!Object.keys(data).length) return one(locale, namespace);
+    const messages = data[namespace];
+    return typeof messages === 'object' && messages !== null ? (messages as Record<string, unknown>) : {};
+  };
+}
+
+async function download(fetch: Fetch, target: Target, config: PullConfig): Promise<Download> {
   const { locale, namespace } = target;
-  const data = await client.pull(locale, { namespace, format: config.format, fallback: config.fallback });
+  const data = await fetch(locale, namespace);
   if (!Object.keys(data).length) {
     core.warning(`Locale "${locale}", namespace "${namespace}" is empty. Check the namespace name.`);
   }
@@ -92,8 +112,9 @@ export async function pull(client: KeytraClient, config: PullConfig): Promise<Mo
   const targets = planTargets(config.pathTemplate, locales, config.namespaces);
 
   // Download everything before writing, so a failed request leaves the workspace untouched.
+  const fetch = createFetcher(client, config);
   const downloads: Download[] = [];
-  for (const target of targets) downloads.push(await download(client, target, config));
+  for (const target of targets) downloads.push(await download(fetch, target, config));
 
   const files: PulledFile[] = [];
   for (const item of downloads) files.push(await writeDownload(item));
